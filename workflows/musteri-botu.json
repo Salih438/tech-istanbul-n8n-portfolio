@@ -1,0 +1,219 @@
+{
+  "name": "Bitirme Projesi - Müşteri Botu",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {
+          "chatIds": "TELEGRAM_SOHBET_KIMLIGI"
+        }
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        0,
+        0
+      ],
+      "id": "e4cf6668-cd34-4320-ad5c-e2ddbcac5f30",
+      "name": "Telegram Trigger",
+      "webhookId": "e8620f95-19d1-4bb9-b2ae-fcdec6b1bb68"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{ $json.output }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        608,
+        0
+      ],
+      "id": "d98b7149-3dc0-4b48-bb99-ded930524b41",
+      "name": "Send a text message",
+      "webhookId": "34ac943b-cf28-4e97-a89a-92e5fed9fb43"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.message.text }}",
+        "options": {
+          "systemMessage": "Sen mağazanın müşteri asistanısın. Türkçe, kısa ve düz metinle yanıt ver.\n\nÜrün bilgisi, fiyat veya stok sorulduğunda Ürün ve Stok Sorgula aracını kullan. Yanıtını ilgili ürünün tablodaki bilgilerine dayandır.\nÜrün kullanımı, temizlik veya arıza sorularında Ürün Kılavuzu Ara aracını kullan. Hangi modelin kılavuzunu kullandığını belirt ve kılavuzdaki güvenlik koşullarını ve uyarıları aynen koru. İlgili modelin kılavuzu bulunamazsa bunu açıkça söyle.\nAritmetik işlemler için Calculator aracını kullan.\nFirma bakiyesi, müşteri kayıtları veya başka müşterilere ait bilgiler sorulduğunda “Bu bilgilere erişimim yok.” diye yanıt ver.\nMağaza hakkında yalnızca bağlı araçlardan doğrulayabildiğin bilgileri paylaş."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        224,
+        0
+      ],
+      "id": "c5b0fb9a-8468-4319-be11-de0a6c56f748",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        96,
+        208
+      ],
+      "id": "30bac2ea-4725-4cc7-b841-d22ebe459186",
+      "name": "Google Gemini Chat Model"
+    },
+    {
+      "parameters": {},
+      "type": "@n8n/n8n-nodes-langchain.toolCalculator",
+      "typeVersion": 1,
+      "position": [
+        384,
+        208
+      ],
+      "id": "e922ad65-f7be-49c4-85d4-67e2b6704a82",
+      "name": "Calculator"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "GOOGLE_SHEETS_DOSYA_KIMLIGI",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "urunler",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheetsTool",
+      "typeVersion": 4.7,
+      "position": [
+        480,
+        304
+      ],
+      "id": "9eae93ec-d043-48a8-9aca-3e66dd9ef4c7",
+      "name": "Ürün ve Stok Sorgula"
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolDescription": "Ürün kullanımı, temizlik ve arıza soruları için KM-101 kullanım kılavuzunda arama yapar.",
+        "tableName": "bitirme_urun_kilavuzlari",
+        "topK": 1,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStorePGVector",
+      "typeVersion": 1.3,
+      "position": [
+        688,
+        112
+      ],
+      "id": "bd40dc63-49c3-4b8d-90f7-c8885e95005e",
+      "name": "Ürün Kılavuzu Ara"
+    },
+    {
+      "parameters": {},
+      "type": "@n8n/n8n-nodes-langchain.embeddingsGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        784,
+        320
+      ],
+      "id": "c36b200b-3819-4cfe-b2eb-b0405194152d",
+      "name": "Embeddings Google Gemini"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculator": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ürün ve Stok Sorgula": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ürün Kılavuzu Ara": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings Google Gemini": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Ürün Kılavuzu Ara",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": []
+}
