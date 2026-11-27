@@ -1,0 +1,218 @@
+{
+  "name": "Odev3_RAG_Sohbet",
+  "nodes": [
+    {
+      "parameters": {
+        "public": false,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "7799a543-2624-47d7-b90b-77cf41798638",
+      "name": "Sohbet Mesaji Alindi",
+      "webhookId": "5385418d-9d81-43dc-916b-106cbf8f8cc9"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Kullanıcının sorusunu al ve embedding isteğini hazırla\nconst q = String($json.chatInput || '').trim();\nif (!q) throw new Error('Boş soru');\nreturn [{ json: {\n  question: q,\n  requestBody: {\n    model: 'models/gemini-embedding-001',\n    content: { parts: [{ text: q }] },\n    taskType: 'RETRIEVAL_QUERY'\n  }\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "bb6f4d58-a401-41f9-8581-a63be7078701",
+      "name": "Soru Al"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.requestBody) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "2d32063c-3a3f-4bd0-971b-a3de3eb9fd16",
+      "name": "Soru Embedding",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Soru vektörünü pgvector'un anlayacağı metne çevir (yalnızca sayılar, SQL'e güvenli)\nconst values = $json.embedding && $json.embedding.values;\nif (!Array.isArray(values) || values.length === 0) {\n  throw new Error('Soru embedding cevabı beklenenden farklı: ' + JSON.stringify($json).slice(0, 300));\n}\nconst vec = '[' + values.map(Number).join(',') + ']';\nif (!/^\\[[-0-9.,eE+]+\\]$/.test(vec)) throw new Error('Geçersiz vektör');\nreturn [{ json: { vec, question: $('Soru Al').first().json.question } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "594119fc-41c3-47de-93ac-7e13c422ff1f",
+      "name": "Vektor Metni"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT source_url, title, chunk_index, content, 1 - (embedding <=> '{{ $json.vec }}'::vector) AS similarity FROM public.techistanbul_odev03_rag_chunks ORDER BY embedding <=> '{{ $json.vec }}'::vector LIMIT 4;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        896,
+        0
+      ],
+      "id": "ee5e91f9-9e79-454f-b062-4e48b903bf19",
+      "name": "Benzer Parcalari Bul"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Bulunan parçalardan bağlam oluştur ve Gemini cevap isteğini hazırla\nconst rows = $input.all().map(i => i.json);\nconst question = $('Vektor Metni').first().json.question;\n\nconst context = rows.map((r, i) => `[${i + 1}] Kaynak: ${r.title} (${r.source_url})\\n${r.content}`).join('\\n\\n');\n\nconst systemText = [\n  'Sen Pegasus Hava Yolları hakkında soruları yanıtlayan bir bilgi asistanısın.',\n  'YALNIZCA aşağıdaki kaynak parçalarındaki bilgiyi kullan. Kendi bilgini veya tahminini ekleme.',\n  'Soru kaynak parçalarında yanıtlanamıyorsa found=false yaz ve answer alanına tam olarak şunu yaz: \"Bu bilgi elimdeki kaynaklarda yer almıyor.\"',\n  'Yanıtı kısa, net ve Türkçe yaz. Sayıları ve ölçüleri kaynaktaki gibi aynen ver.',\n  'used_sources: yanıtta kullandığın parçaların numaraları (ör. [1,3]). found=false ise boş liste.',\n  '',\n  'Kaynak parçaları:',\n  context\n].join('\\n');\n\nconst requestBody = {\n  systemInstruction: { parts: [{ text: systemText }] },\n  contents: [{ role: 'user', parts: [{ text: question }] }],\n  generationConfig: {\n    temperature: 0,\n    responseMimeType: 'application/json',\n    responseSchema: {\n      type: 'OBJECT',\n      properties: {\n        found: { type: 'BOOLEAN' },\n        answer: { type: 'STRING' },\n        used_sources: { type: 'ARRAY', items: { type: 'INTEGER' } }\n      },\n      required: ['found', 'answer', 'used_sources']\n    }\n  }\n};\nreturn [{ json: { requestBody, rows } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "70d38fa4-d10a-4222-9a29-3d0ccaf7b9d2",
+      "name": "Prompt Hazirla"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.requestBody) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1344,
+        0
+      ],
+      "id": "ffd2115f-096f-4691-8476-76ba00b1dd76",
+      "name": "Cevap Uret (Gemini)",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gemini cevabını okunur sohbet cevabına çevir ve kaynakları ekle\nconst rows = $('Prompt Hazirla').first().json.rows || [];\nlet parsed = null;\ntry {\n  const g = $json;\n  if (!g.error && g.candidates) {\n    let t = g.candidates[0].content.parts.map(p => p.text || '').join('');\n    t = t.replace(/```json|```/g, '').trim();\n    parsed = JSON.parse(t);\n  }\n} catch (e) { parsed = null; }\n\nif (!parsed || typeof parsed.answer !== 'string') {\n  return [{ json: { output: 'Şu anda cevap üretemiyorum, lütfen birkaç saniye sonra tekrar deneyin.' } }];\n}\n\nlet output = parsed.answer.trim();\nif (parsed.found === true) {\n  const used = (Array.isArray(parsed.used_sources) ? parsed.used_sources : [])\n    .map(n => rows[Number(n) - 1]).filter(Boolean);\n  const uniq = [];\n  used.forEach(r => { if (!uniq.some(u => u.source_url === r.source_url)) uniq.push(r); });\n  if (uniq.length) output += '\\n\\nKaynaklar:\\n' + uniq.map(r => `- ${r.title}: ${r.source_url}`).join('\\n');\n}\nreturn [{ json: { output } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        0
+      ],
+      "id": "4faab0ca-3bd5-4513-bf4d-bc56ea686169",
+      "name": "Cevabi Hazirla"
+    }
+  ],
+  "connections": {
+    "Sohbet Mesaji Alindi": {
+      "main": [
+        [
+          {
+            "node": "Soru Al",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Soru Al": {
+      "main": [
+        [
+          {
+            "node": "Soru Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Soru Embedding": {
+      "main": [
+        [
+          {
+            "node": "Vektor Metni",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vektor Metni": {
+      "main": [
+        [
+          {
+            "node": "Benzer Parcalari Bul",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Benzer Parcalari Bul": {
+      "main": [
+        [
+          {
+            "node": "Prompt Hazirla",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt Hazirla": {
+      "main": [
+        [
+          {
+            "node": "Cevap Uret (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cevap Uret (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Cevabi Hazirla",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

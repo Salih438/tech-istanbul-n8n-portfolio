@@ -1,0 +1,328 @@
+{
+  "name": "Odev3_RAG_Indeksleme",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "487794e6-ef4c-4dfb-9582-5747e34c2482",
+      "name": "Indekslemeyi Baslat"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "TRUNCATE TABLE public.techistanbul_odev03_rag_chunks RESTART IDENTITY;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "f0532890-7c17-4e1b-9fd0-062107a7a763",
+      "name": "Eski Kayitlari Sil",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// RAG için kullanılacak kamuya açık Pegasus kaynakları\nconst sources = [\n  { url: 'https://www.flypgs.com/pegasus-bagaj-kurallari', title: 'Pegasus Bagaj Kuralları' },\n  { url: 'https://www.flypgs.com/seyahat-sozlugu/ucak-alti-bagaj', title: 'Uçak Altı Bagaj' },\n  { url: 'https://www.flypgs.com/seyahat-sozlugu/kabin-el-bagaji', title: 'Kabin El Bagajı' },\n  { url: 'https://www.flypgs.com/faydali-bilgiler/diger-bilgiler/sikca-sorulan-sorular/check-in', title: 'Check-in Sıkça Sorulan Sorular' }\n];\nreturn sources.map(s => ({ json: s }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "460426df-2f7c-4348-9084-918abb8bd360",
+      "name": "Kaynaklar"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "tr-TR,tr;q=0.9"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "html"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "74ebfd83-6884-48ba-a328-6e86aea232f7",
+      "name": "Sayfayi Cek",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// HTML -> temiz metin -> chunk parçaları\nconst CHUNK_SIZE = 800;     // karakter\nconst CHUNK_OVERLAP = 100;  // karakter\n\nfunction htmlToText(html) {\n  let h = String(html || '');\n  h = h.replace(/<!--[\\s\\S]*?-->/g, ' ');\n  h = h.replace(/<(script|style|noscript|svg|template)[\\s\\S]*?<\\/\\1>/gi, ' ');\n  const i = h.search(/<h1[\\s>]/i);          // sayfa başlığından başla (üst menüyü atla)\n  if (i > 0) h = h.slice(i);\n  const f = h.search(/<footer[\\s>]/i);       // alt bilgiden önce bitir\n  if (f > 0) h = h.slice(0, f);\n  h = h.replace(/<(br|hr)\\s*\\/?>/gi, '\\n')\n       .replace(/<\\/(p|div|li|h[1-6]|tr|section|article|ul|ol|table|summary|details)>/gi, '\\n')\n       .replace(/<li[\\s>][^>]*>/gi, '\\n- ');\n  h = h.replace(/<[^>]+>/g, ' ');\n  h = h.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n       .replace(/&quot;/g, '\"').replace(/&#39;|&#x27;|&apos;/g, \"'\")\n       .replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n)))\n       .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)));\n  let lines = h.split('\\n').map(l => l.replace(/[ \\t\\u00a0]+/g, ' ').trim()).filter(l => l.length > 0);\n  let text = lines.join('\\n');\n  const cut = text.search(/\\n(POPÜLER DESTİNASYONLAR|Paylaş)\\n/);\n  if (cut > 0) text = text.slice(0, cut);\n  text = text.split('\\n').filter(l => !/^(Yukarı|Paylaş|arrow down.*)$/i.test(l)).join('\\n');\n  return text.trim();\n}\n\nfunction chunkText(text, size, overlap) {\n  const chunks = [];\n  let start = 0;\n  while (start < text.length) {\n    let end = Math.min(start + size, text.length);\n    if (end < text.length) {\n      const win = text.slice(start, end);\n      const best = Math.max(win.lastIndexOf('\\n'), win.lastIndexOf('. '), win.lastIndexOf('? '), win.lastIndexOf('! '));\n      if (best >= Math.floor(size * 0.5)) end = start + best + 1;\n    }\n    const piece = text.slice(start, end).trim();\n    if (piece.length > 30) chunks.push(piece);\n    if (end >= text.length) break;\n    let next = Math.max(end - overlap, start + 1);\n    const sp = text.indexOf(' ', next);          // overlap'i kelime başına hizala\n    if (sp !== -1 && sp - next < 40 && sp + 1 < end) next = sp + 1;\n    start = next;\n  }\n  return chunks;\n}\n\nconst sources = $('Kaynaklar').all();\nconst pages = $input.all();\nconst out = [];\nconst seen = new Set();\nconst report = [];\n\npages.forEach((p, idx) => {\n  const src = sources[idx].json;\n  const html = p.json.html;\n  if (!html) { report.push(`${src.url}: OKUNAMADI`); return; }\n  const text = htmlToText(html);\n  if (text.length < 200) { report.push(`${src.url}: metin çok kısa (${text.length})`); return; }\n  let n = 0;\n  chunkText(text, CHUNK_SIZE, CHUNK_OVERLAP).forEach(c => {\n    if (seen.has(c)) return;          // tekrar eden SSS parçalarını ele\n    seen.add(c);\n    out.push({ json: { source_url: src.url, title: src.title, chunk_index: n++, content: c } });\n  });\n  report.push(`${src.url}: ${text.length} karakter, ${n} parça`);\n});\n\nif (out.length === 0) throw new Error('Hiçbir sayfadan metin alınamadı. ' + report.join(' | '));\nout[0].json._rapor = report.join(' | ');   // ilk parçada özet rapor (kayıt sırasında kullanılmaz)\nreturn out;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ],
+      "id": "ddbc68f4-c477-4d1a-b78f-7d45e868dd83",
+      "name": "Temizle ve Parcala"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parçaları Gemini embedding isteklerine böl (istek başına en fazla 50 parça)\nconst chunks = $input.all().map(i => i.json);\nconst BATCH = 50;\nconst out = [];\nfor (let i = 0; i < chunks.length; i += BATCH) {\n  const part = chunks.slice(i, i + BATCH);\n  out.push({ json: {\n    requestBody: { requests: part.map(c => ({\n      model: 'models/gemini-embedding-001',\n      content: { parts: [{ text: `${c.title}\\n${c.content}` }] },\n      taskType: 'RETRIEVAL_DOCUMENT'\n    })) },\n    chunks: part\n  } });\n}\nreturn out;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "43a5df61-60ce-43bd-996f-b6d7845ca3f4",
+      "name": "Batch Hazirla"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.requestBody) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1344,
+        0
+      ],
+      "id": "d427f102-df5b-48fc-bd7e-6d2ac9937590",
+      "name": "Embedding (gemini-embedding-001)",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Dönen vektörleri ilgili parçalarla eşleştir\nconst batches = $('Batch Hazirla').all();\nconst responses = $input.all();\nconst out = [];\nresponses.forEach((r, bi) => {\n  const embs = r.json.embeddings;\n  const part = batches[bi].json.chunks;\n  if (!Array.isArray(embs) || embs.length !== part.length) {\n    throw new Error('Embedding cevabı beklenenden farklı: ' + JSON.stringify(r.json).slice(0, 400));\n  }\n  part.forEach((c, i) => {\n    out.push({ json: {\n      source_url: c.source_url, title: c.title, chunk_index: c.chunk_index, content: c.content,\n      embedding: '[' + embs[i].values.join(',') + ']'\n    } });\n  });\n});\nreturn out;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        0
+      ],
+      "id": "c6f78ddf-2aa2-4471-b58a-289b593bf2b9",
+      "name": "Vektorleri Esle"
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "list",
+          "value": "techistanbul_odev03_rag_chunks",
+          "cachedResultName": "techistanbul_odev03_rag_chunks"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "source_url": "={{ $json.source_url }}",
+            "title": "={{ $json.title }}",
+            "chunk_index": "={{ $json.chunk_index }}",
+            "content": "={{ $json.content }}",
+            "embedding": "={{ $json.embedding }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "source_url",
+              "displayName": "source_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "chunk_index",
+              "displayName": "chunk_index",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "content",
+              "displayName": "content",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "embedding",
+              "displayName": "embedding",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1792,
+        0
+      ],
+      "id": "f7440e24-afe7-4c16-8966-62998725b5c6",
+      "name": "Vector DB'ye Kaydet"
+    }
+  ],
+  "connections": {
+    "Indekslemeyi Baslat": {
+      "main": [
+        [
+          {
+            "node": "Eski Kayitlari Sil",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Eski Kayitlari Sil": {
+      "main": [
+        [
+          {
+            "node": "Kaynaklar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kaynaklar": {
+      "main": [
+        [
+          {
+            "node": "Sayfayi Cek",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sayfayi Cek": {
+      "main": [
+        [
+          {
+            "node": "Temizle ve Parcala",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Temizle ve Parcala": {
+      "main": [
+        [
+          {
+            "node": "Batch Hazirla",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch Hazirla": {
+      "main": [
+        [
+          {
+            "node": "Embedding (gemini-embedding-001)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embedding (gemini-embedding-001)": {
+      "main": [
+        [
+          {
+            "node": "Vektorleri Esle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vektorleri Esle": {
+      "main": [
+        [
+          {
+            "node": "Vector DB'ye Kaydet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
